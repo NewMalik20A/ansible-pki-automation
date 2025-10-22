@@ -1,0 +1,142 @@
+---
+- name: Set up Step-CA PKI Server
+  hosts: pki_server
+  become: yes
+  vars:
+    step_ca_version: "0.27.4"
+    step_cli_version: "0.27.4"
+    ca_name: "HomeLabCA"
+    ca_dns: "{{ ansible_host }}"
+    ca_address: ":9000"
+    step_path: "/etc/step-ca"
+
+  tasks:
+    - name: Detect architecture
+      ansible.builtin.set_fact:
+        arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+    - name: Create step-ca directory
+      ansible.builtin.file:
+        path: "{{ step_path }}"
+        state: directory
+        mode: '0755'
+
+    - name: Download step-cli binary
+      ansible.builtin.get_url:
+        url: "https://github.com/smallstep/cli/releases/download/v{{ step_cli_version }}/step_linux_{{ step_cli_version }}_{{ arch }}.tar.gz"
+        dest: "/tmp/step-cli.tar.gz"
+        mode: '0644'
+
+    - name: Extract step-cli
+      ansible.builtin.unarchive:
+        src: "/tmp/step-cli.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+
+    - name: Install step-cli binary
+      ansible.builtin.copy:
+        src: "/tmp/step_{{ step_cli_version }}/bin/step"
+        dest: "/usr/local/bin/step"
+        mode: '0755'
+        remote_src: yes
+
+    - name: Download step-ca binary
+      ansible.builtin.get_url:
+        url: "https://github.com/smallstep/certificates/releases/download/v{{ step_ca_version }}/step-ca_linux_{{ step_ca_version }}_{{ arch }}.tar.gz"
+        dest: "/tmp/step-ca.tar.gz"
+        mode: '0644'
+
+    - name: Extract step-ca
+      ansible.builtin.unarchive:
+        src: "/tmp/step-ca.tar.gz"
+        dest: "/tmp/"
+        remote_src: yes
+
+    - name: Install step-ca binary
+      ansible.builtin.copy:
+        src: "/tmp/step-ca"
+        dest: "/usr/local/bin/step-ca"
+        mode: '0755'
+        remote_src: yes
+
+    - name: Check if CA is already initialized
+      ansible.builtin.stat:
+        path: "{{ step_path }}/config/ca.json"
+      register: ca_config
+
+    - name: Initialize Step-CA
+      ansible.builtin.shell: |
+        step ca init \
+          --name="{{ ca_name }}" \
+          --dns="{{ ca_dns }}" \
+          --address="{{ ca_address }}" \
+          --provisioner="admin" \
+          --password-file=<(echo "changeme") \
+          --provisioner-password-file=<(echo "changeme") \
+          --acme
+      args:
+        executable: /bin/bash
+        chdir: "{{ step_path }}"
+      environment:
+        STEPPATH: "{{ step_path }}"
+      when: not ca_config.stat.exists
+
+    - name: Create step-ca systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/step-ca.service
+        content: |
+          [Unit]
+          Description=Step-CA Certificate Authority
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=root
+          Environment=STEPPATH={{ step_path }}
+          ExecStart=/usr/local/bin/step-ca {{ step_path }}/config/ca.json --password-file {{ step_path }}/secrets/password
+          Restart=on-failure
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+        mode: '0644'
+
+    - name: Create password file for auto-start
+      ansible.builtin.copy:
+        dest: "{{ step_path }}/secrets/password"
+        content: "changeme"
+        mode: '0600'
+
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: yes
+
+    - name: Enable and start step-ca service
+      ansible.builtin.systemd:
+        name: step-ca
+        enabled: yes
+        state: started
+
+    - name: Wait for Step-CA to be ready
+      ansible.builtin.wait_for:
+        port: 9000
+        delay: 2
+        timeout: 30
+
+    - name: Display CA information
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Step-CA has been installed and started!
+          ========================================
+          CA URL: https://{{ ca_dns }}:9000
+          CA Name: {{ ca_name }}
+          ACME Directory: https://{{ ca_dns }}:9000/acme/acme/directory
+
+          Root CA certificate location: {{ step_path }}/certs/root_ca.crt
+
+          To get the root CA fingerprint:
+          step certificate fingerprint {{ step_path }}/certs/root_ca.crt
+
+          ACME is enabled and ready for certbot!
+          ========================================

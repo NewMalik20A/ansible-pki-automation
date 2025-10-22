@@ -1,0 +1,167 @@
+---
+- name: "Test Case 2: ACME Client Installation and Certificate Enrollment"
+  hosts: pki_clients
+  become: yes
+  vars:
+    ca_url: "https://192.168.86.36:9000"
+    acme_directory: "{{ ca_url }}/acme/acme/directory"
+    acme_email: "admin@homelab.local"
+    cert_domain: "{{ inventory_hostname }}.acme.local"
+    acme_cert_dir: "/etc/letsencrypt/live/{{ cert_domain }}"
+
+  tasks:
+    - name: Display which host we're configuring ACME for
+      ansible.builtin.debug:
+        msg: "Installing and configuring ACME client (certbot) for {{ inventory_hostname }}"
+
+    - name: Install certbot and dependencies
+      ansible.builtin.package:
+        name:
+          - certbot
+          - python3-certbot
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Install certbot on Arch Linux
+      ansible.builtin.package:
+        name:
+          - certbot
+        state: present
+      when: ansible_os_family == "Archlinux"
+
+    - name: Create directory for CA certificate
+      ansible.builtin.file:
+        path: /usr/local/share/ca-certificates
+        state: directory
+        mode: '0755'
+
+    - name: Get CA fingerprint from PKI server
+      ansible.builtin.shell: step certificate fingerprint /etc/step-ca/certs/root_ca.crt
+      register: ca_fingerprint
+      delegate_to: omarchy
+      run_once: yes
+      changed_when: false
+
+    - name: Download root CA certificate for ACME
+      ansible.builtin.shell: |
+        step ca root \
+          --ca-url {{ ca_url }} \
+          --fingerprint {{ ca_fingerprint.stdout }} \
+          /usr/local/share/ca-certificates/homelab-ca.crt
+      args:
+        creates: /usr/local/share/ca-certificates/homelab-ca.crt
+
+    - name: Update CA certificates (Debian-based)
+      ansible.builtin.command: update-ca-certificates
+      when: ansible_os_family == "Debian"
+      changed_when: false
+
+    - name: Update CA certificates (Arch Linux)
+      ansible.builtin.command: trust extract-compat
+      when: ansible_os_family == "Archlinux"
+      changed_when: false
+
+    - name: Install step-cli for ACME (easier than certbot for home lab)
+      block:
+        - name: Check if step-cli is installed
+          ansible.builtin.stat:
+            path: /usr/local/bin/step
+          register: step_installed
+
+        - name: Detect architecture
+          ansible.builtin.set_fact:
+            arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+          when: not step_installed.stat.exists
+
+        - name: Download and install step-cli
+          when: not step_installed.stat.exists
+          block:
+            - name: Download step-cli
+              ansible.builtin.get_url:
+                url: "https://github.com/smallstep/cli/releases/download/v0.27.4/step_linux_0.27.4_{{ arch }}.tar.gz"
+                dest: "/tmp/step-cli.tar.gz"
+                mode: '0644'
+
+            - name: Extract step-cli
+              ansible.builtin.unarchive:
+                src: "/tmp/step-cli.tar.gz"
+                dest: "/tmp/"
+                remote_src: yes
+
+            - name: Install step-cli binary
+              ansible.builtin.copy:
+                src: "/tmp/step_0.27.4/bin/step"
+                dest: "/usr/local/bin/step"
+                mode: '0755'
+                remote_src: yes
+
+    - name: Create ACME certificate directory
+      ansible.builtin.file:
+        path: "/etc/acme/{{ cert_domain }}"
+        state: directory
+        mode: '0755'
+
+    - name: Request certificate using step ACME
+      ansible.builtin.shell: |
+        step ca certificate \
+          "{{ cert_domain }}" \
+          /etc/acme/{{ cert_domain }}/cert.pem \
+          /etc/acme/{{ cert_domain }}/key.pem \
+          --ca-url {{ ca_url }} \
+          --root /usr/local/share/ca-certificates/homelab-ca.crt \
+          --acme {{ acme_directory }} \
+          --force \
+          --standalone \
+          --san {{ cert_domain }}
+      args:
+        creates: "/etc/acme/{{ cert_domain }}/cert.pem"
+
+    - name: Verify ACME certificate was issued
+      ansible.builtin.stat:
+        path: "/etc/acme/{{ cert_domain }}/cert.pem"
+      register: acme_cert
+
+    - name: Display ACME certificate information
+      ansible.builtin.shell: |
+        step certificate inspect /etc/acme/{{ cert_domain }}/cert.pem --short
+      register: acme_cert_info
+      when: acme_cert.stat.exists
+      changed_when: false
+
+    - name: Show ACME certificate details
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          Certificate enrolled successfully via ACME!
+          ========================================
+          Host: {{ inventory_hostname }}
+          Domain: {{ cert_domain }}
+          ACME Directory: {{ acme_directory }}
+
+          Certificate Location: /etc/acme/{{ cert_domain }}/cert.pem
+          Private Key Location: /etc/acme/{{ cert_domain }}/key.pem
+
+          Certificate Details:
+          {{ acme_cert_info.stdout }}
+          ========================================
+
+    - name: Configure automatic renewal using step
+      ansible.builtin.cron:
+        name: "Step ACME certificate renewal for {{ cert_domain }}"
+        minute: "0"
+        hour: "*/12"
+        job: "step ca renew --force /etc/acme/{{ cert_domain }}/cert.pem /etc/acme/{{ cert_domain }}/key.pem --ca-url {{ ca_url }}"
+        user: root
+
+    - name: Display renewal information
+      ansible.builtin.debug:
+        msg: |
+          ========================================
+          ACME Auto-Renewal Configured!
+          ========================================
+          Cron job set to check for renewal every 12 hours
+          Command: step ca renew --force /etc/acme/{{ cert_domain }}/cert.pem /etc/acme/{{ cert_domain }}/key.pem
+
+          To manually renew:
+          sudo step ca renew --force /etc/acme/{{ cert_domain }}/cert.pem /etc/acme/{{ cert_domain }}/key.pem --ca-url {{ ca_url }}
+          ========================================

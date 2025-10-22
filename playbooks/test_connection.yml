@@ -1,0 +1,15 @@
+---
+- name: Test connectivity to Linux hosts
+  hosts: linux_hosts
+  gather_facts: yes
+
+  tasks:
+    - name: Ping all hosts
+      ansible.builtin.ping:
+
+    - name: Display host information
+      ansible.builtin.debug:
+        msg: |
+          Hostname: {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Python: {{ ansible_python_version }}

@@ -1,0 +1,81 @@
+---
+- name: Clean up PKI demo from all hosts
+  hosts: all
+  become: yes
+
+  tasks:
+    - name: Display cleanup target
+      ansible.builtin.debug:
+        msg: "Cleaning up PKI demo files from {{ inventory_hostname }}"
+
+    - name: Stop Step-CA service
+      ansible.builtin.systemd:
+        name: step-ca
+        state: stopped
+        enabled: no
+      ignore_errors: yes
+
+    - name: Remove Step-CA service file
+      ansible.builtin.file:
+        path: /etc/systemd/system/step-ca.service
+        state: absent
+
+    - name: Remove Step-CA directory
+      ansible.builtin.file:
+        path: /etc/step-ca
+        state: absent
+
+    - name: Remove step-cli and step-ca binaries
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/step
+        - /usr/local/bin/step-ca
+
+    - name: Remove REST API certificates (Test Case 1)
+      ansible.builtin.file:
+        path: /etc/ssl/{{ inventory_hostname }}
+        state: absent
+
+    - name: Remove ACME certificates (Test Case 2)
+      ansible.builtin.file:
+        path: /etc/acme
+        state: absent
+
+    - name: Remove certificate renewal cron jobs
+      ansible.builtin.cron:
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - "Auto-renew certificate for {{ inventory_hostname }}.acme.local"
+        - "Auto-renew REST API certificate for {{ inventory_hostname }}"
+      ignore_errors: yes
+
+    - name: Remove renewal log files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/log/cert-renewal-{{ inventory_hostname }}.log
+        - /var/log/rest-cert-renewal-{{ inventory_hostname }}.log
+      ignore_errors: yes
+
+    - name: Remove downloaded installation files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /tmp/step-cli.tar.gz
+        - /tmp/step-ca.tar.gz
+        - /tmp/step_0.27.4
+        - /tmp/step-ca
+      ignore_errors: yes
+
+    - name: Reload systemd daemon
+      ansible.builtin.systemd:
+        daemon_reload: yes
+
+    - name: Display cleanup complete
+      ansible.builtin.debug:
+        msg: "✅ Cleanup complete on {{ inventory_hostname }}"

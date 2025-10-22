@@ -1,0 +1,32 @@
+# Demo and verification documentation (keep local only)
+DEMO_SUMMARY.md
+VERIFICATION.md
+
+# Ansible temporary files
+*.retry
+*.pyc
+__pycache__/
+
+# SSH keys and secrets
+*.pem
+*.key
+id_rsa*
+*.vault
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Temporary files
+/tmp/
+*.tmp
